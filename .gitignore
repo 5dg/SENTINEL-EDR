@@ -1,0 +1,31 @@
+# Build output
+bin/
+dist/
+build/
+target/
+coverage/
+*.tsbuildinfo
+*.exe
+
+# Dependencies
+node_modules/
+vendor/
+.tools/
+
+# Local state and secrets
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite*
+.data/
+data/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log

@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel-edr.dev/schemas/event/process_start.v1.json",
+  "title": "Sentinel process_start ingestion event v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "event_id", "event_type", "timestamp", "host_id", "source", "raw", "process"
+  ],
+  "properties": {
+    "schema_version": {"const": "1.0.0"},
+    "event_id": {"type": "string", "minLength": 1},
+    "event_type": {"const": "process_start"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "host_id": {"type": "string", "minLength": 1},
+    "source": {"type": "string", "minLength": 1},
+    "raw": {"type": "object"},
+    "process": {"$ref": "#/$defs/process"},
+    "parent": {"$ref": "#/$defs/process"},
+    "user": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {"name": {"type": "string", "minLength": 1}}
+    }
+  },
+  "$defs": {
+    "process": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entity_id", "pid", "start_time_unix_ms", "name"],
+      "properties": {
+        "entity_id": {"type": "string", "pattern": "^proc_[1-9][0-9]*_[1-9][0-9]*$"},
+        "pid": {"type": "integer", "minimum": 1},
+        "start_time_unix_ms": {"type": "integer", "minimum": 1},
+        "name": {"type": "string", "minLength": 1},
+        "path": {"type": "string"},
+        "command_line": {"type": "string"}
+      }
+    }
+  }
+}

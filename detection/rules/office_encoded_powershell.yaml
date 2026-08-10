@@ -1,0 +1,17 @@
+name: Office Spawns Suspicious PowerShell
+id: SENT-EXEC-001
+severity: high
+match:
+  event_type: process_start
+  process:
+    name: powershell.exe
+  parent:
+    name:
+      - WINWORD.EXE
+      - EXCEL.EXE
+      - OUTLOOK.EXE
+conditions:
+  - process.command_line|contains:
+      - "-enc"
+      - "-encodedcommand"
+      - "downloadstring"

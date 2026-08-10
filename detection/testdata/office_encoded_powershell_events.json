@@ -1,0 +1,21 @@
+[
+  {
+    "schema_version": "1.0.0",
+    "event_id": "evt-office-powershell-001",
+    "event_type": "process_start",
+    "timestamp": "2026-08-09T13:41:13.291Z",
+    "tenant_id": "tenant-lab",
+    "host_id": "host-lab-win11-01",
+    "source": "sentinel-agent/process",
+    "raw": {"record_id": "42"},
+    "process": {
+      "entity_id": "proc-powershell-001",
+      "pid": 4821,
+      "name": "PoWeRsHeLl.ExE",
+      "path": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      "command_line": "powershell.exe -EncodedCommand VwByAGkAdABlAC0ATwB1AHQAcAB1AHQA"
+    },
+    "parent": {"entity_id": "proc-winword-001", "pid": 3012, "name": "WINWORD.EXE"},
+    "user": {"name": "lab-user"}
+  }
+]

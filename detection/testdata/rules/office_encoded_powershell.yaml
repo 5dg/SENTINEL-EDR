@@ -1,0 +1,15 @@
+name: Office Spawns Encoded PowerShell
+id: SENT-EXEC-001
+severity: high
+match:
+  event_type: process_start
+  process:
+    name: powershell.exe
+  parent:
+    name:
+      - winword.exe
+      - excel.exe
+conditions:
+  - process.command_line|contains:
+      - -enc
+      - -encodedcommand
