@@ -382,3 +382,7 @@ The next meaningful engineering work is intentionally separate from Phase 1:
 ## License
 
 Sentinel EDR is released under the [MIT License](LICENSE).
+
+
+## PS
+Star if you thought this was pretty cool
