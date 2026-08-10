@@ -2,7 +2,7 @@
 
 [![Sentinel CI](https://github.com/5dg/sentinel-edr/actions/workflows/ci.yml/badge.svg)](https://github.com/5dg/sentinel-edr/actions/workflows/ci.yml)
 
-Sentinel EDR is a portfolio-scale endpoint detection and response system built to answer a concrete engineering question: what is the smallest honest implementation of the complete EDR loop?
+Sentinel EDR is a smaller-scale endpoint detection and response system built to answer a concrete engineering question: what is the smallest honest implementation of the complete EDR loop?
 
 The project follows a Windows process from the endpoint where it starts, through authenticated collection and normalized storage, into deterministic behavioral detection, and finally into an investigation console where an analyst can understand what happened. The Phase-1 path is:
 
