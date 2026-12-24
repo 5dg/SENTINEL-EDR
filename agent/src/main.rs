@@ -1,7 +1,6 @@
 use anyhow::{Context, Result};
 use sentinel_agent::{
-    buffer::EventBuffer, event::ProcessStartEvent, sensor::SystemProcessSensor,
-    transport::TelemetryClient,
+    buffer::EventBuffer, runtime, sensor::SystemProcessSensor, transport::TelemetryClient,
 };
 use std::{env, path::PathBuf, time::Duration};
 
@@ -20,46 +19,23 @@ async fn main() -> Result<()> {
         .unwrap_or(1_000);
 
     let client = TelemetryClient::new(collector_url, &host_id, agent_token)?;
-    let mut sensor = SystemProcessSensor::new();
-    let mut buffer = EventBuffer::open(buffer_path)?;
-    let mut timer = tokio::time::interval(Duration::from_millis(poll_interval));
+    let buffer = EventBuffer::open(buffer_path)?;
+    let mut sensor = SystemProcessSensor::new()?;
 
     eprintln!("Sentinel agent started for {host_id}; transparent process polling is active");
-    loop {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => break,
-            _ = timer.tick() => {
-                for observation in sensor.poll() {
-                    let event = ProcessStartEvent::from_observation(&host_id, observation)?;
-                    buffer.push(&event)?;
-                }
-                flush_buffer(&client, &mut buffer).await;
-            }
-        }
-    }
+    runtime::run(
+        &host_id,
+        || sensor.poll(),
+        &client,
+        buffer,
+        Duration::from_millis(poll_interval),
+        async {
+            let _ = tokio::signal::ctrl_c().await;
+        },
+    )
+    .await;
 
     Ok(())
-}
-
-async fn flush_buffer(client: &TelemetryClient, buffer: &mut EventBuffer) {
-    while let Some(raw) = buffer.peek().cloned() {
-        let event: ProcessStartEvent = match serde_json::from_value(raw) {
-            Ok(event) => event,
-            Err(error) => {
-                eprintln!("quarantining unreadable buffered event: {error}");
-                if buffer.quarantine_front(&error.to_string()).is_err() {
-                    return;
-                }
-                continue;
-            }
-        };
-        if client.send(&event).await.is_err() {
-            return;
-        }
-        if buffer.ack().is_err() {
-            return;
-        }
-    }
 }
 
 fn required(name: &str) -> Result<String> {

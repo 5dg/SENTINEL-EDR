@@ -53,6 +53,7 @@ func (detector *Detector) Evaluate(event api.Event) []api.DetectionMatch {
 	for _, result := range detections {
 		matches = append(matches, api.DetectionMatch{
 			RuleID:            result.RuleID,
+			RuleName:          result.RuleName,
 			Severity:          result.Severity,
 			MatchedConditions: append([]string(nil), result.MatchedConditions...),
 		})

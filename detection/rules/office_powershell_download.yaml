@@ -1,0 +1,39 @@
+name: Office Spawns PowerShell Download Command
+id: SENT-EXEC-002
+severity: high
+match:
+  event_type: process_start
+  process:
+    name:
+      - powershell.exe
+      - pwsh.exe
+  parent:
+    name:
+      - WINWORD.EXE
+      - EXCEL.EXE
+      - OUTLOOK.EXE
+      - POWERPNT.EXE
+      - ONENOTE.EXE
+      - MSACCESS.EXE
+      - MSPUB.EXE
+      - VISIO.EXE
+      - WINPROJ.EXE
+conditions:
+  - process.command_line|contains_word:
+      - DownloadFile
+      - DownloadData
+      - DownloadFileAsync
+      - DownloadDataAsync
+      - DownloadFileTaskAsync
+      - DownloadDataTaskAsync
+      - HttpClient
+      - Net.WebRequest
+      - Net.HttpWebRequest
+      - Invoke-WebRequest
+      - Invoke-RestMethod
+      - iwr
+      - irm
+      - curl
+      - wget
+      - Start-BitsTransfer
+      - bitsadmin

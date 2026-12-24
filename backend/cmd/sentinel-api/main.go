@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/sentinel-edr/backend/api"
 	"github.com/sentinel-edr/backend/detectionadapter"
@@ -37,7 +38,18 @@ func main() {
 	}
 	log.Printf("Sentinel Phase-1 API listening on %s", addr)
 	server := api.NewServer(api.NewMemoryRepository(), bootstrapToken, api.WithDetector(detector), api.WithAnalystAccess(analystToken, analystTenant))
-	if err := http.ListenAndServe(addr, server); err != nil {
+	if err := newHTTPServer(addr, server).ListenAndServe(); err != nil {
 		log.Fatal(err)
+	}
+}
+
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 }

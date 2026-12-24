@@ -35,7 +35,7 @@ jobs:
         with:
           go-version: '1.26.x'
           cache-dependency-path: |
-            backend/go.mod
+            backend/go.sum
             detection/go.sum
       - run: go test ./...
       - run: go test -race ./...
@@ -53,9 +53,19 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --all-targets --all-features -- -D warnings
-      - run: cargo test --all-targets
-      - run: cargo build --release
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --all-targets
+      - run: cargo build --locked --release
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: |
+            backend/go.sum
+            detection/go.sum
+      - name: Real agent to real API end-to-end check
+        shell: powershell
+        working-directory: .
+        run: ./scripts/e2e/windows.ps1 -AgentPath agent/target/release/sentinel-agent.exe
 
   frontend:
     runs-on: ubuntu-latest
@@ -72,3 +82,28 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+
+  containers:
+    runs-on: ubuntu-latest
+    env:
+      SENTINEL_BOOTSTRAP_TOKEN: ci-bootstrap-token
+      SENTINEL_ANALYST_TOKEN: ci-analyst-token
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compose refuses to run without credentials
+        run: |
+          if env -u SENTINEL_BOOTSTRAP_TOKEN -u SENTINEL_ANALYST_TOKEN docker compose config --quiet; then
+            exit 1
+          fi
+      - run: docker compose config --quiet
+      - run: docker compose build backend frontend
+      - run: docker compose up --detach backend frontend
+      - name: Console proxies authenticated API requests
+        run: |
+          curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:3000/ | grep '<div id="root">'
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3000/api/v1/hosts)" = 401
+          test "$(curl --fail --silent --show-error --header "Authorization: Bearer $SENTINEL_ANALYST_TOKEN" http://127.0.0.1:3000/api/v1/hosts)" = '[]'
+      - if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down --volumes

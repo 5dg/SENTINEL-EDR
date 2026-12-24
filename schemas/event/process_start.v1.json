@@ -5,15 +5,27 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "schema_version", "event_id", "event_type", "timestamp", "host_id", "source", "raw", "process"
+    "schema_version", "event_type", "timestamp", "source", "raw", "process"
   ],
   "properties": {
     "schema_version": {"const": "1.0.0"},
-    "event_id": {"type": "string", "minLength": 1},
+    "event_id": {
+      "type": "string",
+      "pattern": "\\S",
+      "description": "Optional. The collector derives a deterministic ID when it is absent."
+    },
     "event_type": {"const": "process_start"},
-    "timestamp": {"type": "string", "format": "date-time"},
-    "host_id": {"type": "string", "minLength": 1},
-    "source": {"type": "string", "minLength": 1},
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^(19[7-9][0-9]|2[0-9]{3})-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$"
+    },
+    "host_id": {
+      "type": "string",
+      "pattern": "\\S",
+      "description": "Optional. When present it must equal the host ID in the request path."
+    },
+    "source": {"type": "string", "pattern": "\\S"},
     "raw": {"type": "object"},
     "process": {"$ref": "#/$defs/process"},
     "parent": {"$ref": "#/$defs/process"},
@@ -21,7 +33,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["name"],
-      "properties": {"name": {"type": "string", "minLength": 1}}
+      "properties": {"name": {"type": "string", "pattern": "\\S"}}
     }
   },
   "$defs": {
@@ -30,10 +42,24 @@
       "additionalProperties": false,
       "required": ["entity_id", "pid", "start_time_unix_ms", "name"],
       "properties": {
-        "entity_id": {"type": "string", "pattern": "^proc_[1-9][0-9]*_[1-9][0-9]*$"},
-        "pid": {"type": "integer", "minimum": 1},
-        "start_time_unix_ms": {"type": "integer", "minimum": 1},
-        "name": {"type": "string", "minLength": 1},
+        "entity_id": {
+          "type": "string",
+          "pattern": "^proc_[1-9][0-9]*_[1-9][0-9]*$",
+          "description": "Must equal proc_<pid>_<start_time_unix_ms> for the values in this object."
+        },
+        "pid": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295,
+          "description": "Written without a decimal point or exponent."
+        },
+        "start_time_unix_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "Written without a decimal point or exponent."
+        },
+        "name": {"type": "string", "pattern": "\\S"},
         "path": {"type": "string"},
         "command_line": {"type": "string"}
       }
