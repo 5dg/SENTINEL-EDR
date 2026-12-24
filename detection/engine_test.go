@@ -43,7 +43,7 @@ func TestEngineDetectsEncodedPowerShellLaunchedByOffice(t *testing.T) {
 	}
 	wantConditions := []string{
 		"event_type=process_start",
-		"parent.name=winword.exe,excel.exe",
+		"parent.name=winword.exe",
 		"process.name=powershell.exe",
 		"process.command_line|contains=-enc,-encodedcommand",
 	}

@@ -2,13 +2,13 @@
 package api
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"sort"
@@ -53,6 +53,7 @@ type Event struct {
 
 type Repository interface {
 	CreateHost(Host) error
+	ReenrollHost(Host) (Host, bool)
 	HostByToken(string) (Host, bool)
 	Hosts(string) []Host
 	Host(string, string) (Host, bool)
@@ -86,6 +87,20 @@ func (r *MemoryRepository) CreateHost(host Host) error {
 	r.hosts[host.ID] = host
 	r.tokens[tokenKey(host.AgentToken)] = host.ID
 	return nil
+}
+func (r *MemoryRepository) ReenrollHost(host Host) (Host, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	existing, exists := r.hosts[host.ID]
+	if !exists {
+		return Host{}, false
+	}
+	delete(r.tokens, tokenKey(existing.AgentToken))
+	existing.AgentToken = host.AgentToken
+	existing.AgentVersion = host.AgentVersion
+	r.hosts[host.ID] = existing
+	r.tokens[tokenKey(host.AgentToken)] = host.ID
+	return existing, true
 }
 func (r *MemoryRepository) HostByToken(token string) (Host, bool) {
 	r.mu.RLock()
@@ -139,7 +154,7 @@ func (r *MemoryRepository) Events(tenant, hostID string) []Event {
 	if !ok || host.TenantID != tenant {
 		return []Event{}
 	}
-	result := append([]Event(nil), r.events[hostID]...)
+	result := append([]Event{}, r.events[hostID]...)
 	sort.SliceStable(result, func(i, j int) bool { return result[i].Timestamp.Before(result[j].Timestamp) })
 	return result
 }
@@ -160,6 +175,7 @@ type Server struct {
 
 type DetectionMatch struct {
 	RuleID            string
+	RuleName          string
 	Severity          string
 	MatchedConditions []string
 }
@@ -192,6 +208,7 @@ func NewServer(repo Repository, bootstrapToken string, options ...ServerOption) 
 	s.mux.HandleFunc("/api/v1/alerts", s.alerts)
 	s.mux.HandleFunc("/api/v1/investigations", s.investigations)
 	s.mux.HandleFunc("/api/v1/investigations/", s.investigation)
+	s.mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { notFound(w) })
 	return s
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
@@ -201,6 +218,7 @@ type registerRequest struct {
 	Hostname     string `json:"hostname"`
 	OS           string `json:"os"`
 	AgentVersion string `json:"agent_version"`
+	Reenroll     bool   `json:"reenroll"`
 }
 
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
@@ -225,15 +243,27 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		internal(w)
 		return
 	}
-	host := Host{ID: stableID("host", input.TenantID, input.Hostname, input.OS, input.AgentVersion), TenantID: input.TenantID, Hostname: input.Hostname, OS: input.OS, AgentVersion: input.AgentVersion, LastSeen: time.Now().UTC(), AgentToken: token}
+	host := Host{ID: hostID(input), TenantID: strings.TrimSpace(input.TenantID), Hostname: strings.TrimSpace(input.Hostname), OS: strings.TrimSpace(input.OS), AgentVersion: strings.TrimSpace(input.AgentVersion), LastSeen: time.Now().UTC(), AgentToken: token}
+	if input.Reenroll {
+		if renewed, exists := s.repo.ReenrollHost(host); exists {
+			writeRegistration(w, http.StatusOK, renewed)
+			return
+		}
+	}
 	if err := s.repo.CreateHost(host); err != nil {
-		conflict(w, err.Error())
+		conflict(w, err.Error()+`; send "reenroll": true to replace its agent token`)
 		return
 	}
-	writeJSON(w, http.StatusCreated, struct {
+	writeRegistration(w, http.StatusCreated, host)
+}
+func hostID(input registerRequest) string {
+	return stableID("host", strings.TrimSpace(input.TenantID), strings.ToLower(strings.TrimSpace(input.Hostname)), strings.ToLower(strings.TrimSpace(input.OS)))
+}
+func writeRegistration(w http.ResponseWriter, status int, host Host) {
+	writeJSON(w, status, struct {
 		Host
 		AgentToken string `json:"agent_token"`
-	}{host, token})
+	}{host, host.AgentToken})
 }
 func (s *Server) hosts(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -250,7 +280,7 @@ func (s *Server) hosts(w http.ResponseWriter, r *http.Request) {
 func (s *Server) hostDetail(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/hosts/"), "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] != "events" {
-		http.NotFound(w, r)
+		notFound(w)
 		return
 	}
 	if r.Method == http.MethodPost {
@@ -264,7 +294,7 @@ func (s *Server) hostDetail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, exists := s.repo.Host(tenantID, parts[0]); !exists {
-			http.NotFound(w, r)
+			notFound(w)
 			return
 		}
 		writeJSON(w, http.StatusOK, s.repo.Events(tenantID, parts[0]))
@@ -287,12 +317,22 @@ type eventRequest struct {
 }
 
 func (s *Server) ingest(w http.ResponseWriter, r *http.Request, hostID string) {
-	if !s.authorizedAgent(r, hostID) {
+	host, ok := s.authorizedAgent(r, hostID)
+	if !ok {
 		unauthorized(w)
 		return
 	}
+	var body json.RawMessage
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if err := validateEventShape(body); err != nil {
+		badRequest(w, err.Error())
+		return
+	}
 	var input eventRequest
-	if !decodeBody(w, r, &input) {
+	if err := decodeStrict(bytes.NewReader(body), &input); err != nil {
+		badRequest(w, "invalid JSON request")
 		return
 	}
 	if input.HostID != "" && input.HostID != hostID {
@@ -307,7 +347,6 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request, hostID string) {
 	if id == "" {
 		id = stableID("evt", hostID, input.EventType, input.Timestamp.UTC().Format(time.RFC3339Nano), input.Process.EntityID, input.Process.Name, string(input.Raw))
 	}
-	host, _ := s.repo.HostByToken(bearer(r))
 	event, err := s.repo.SaveEvent(Event{ID: id, TenantID: host.TenantID, HostID: hostID, EventType: input.EventType, Timestamp: input.Timestamp.UTC(), Source: input.Source, SchemaVersion: input.SchemaVersion, Process: input.Process, Parent: input.Parent, User: input.User, Raw: input.Raw})
 	if err != nil {
 		conflict(w, err.Error())
@@ -324,19 +363,20 @@ func (s *Server) persistDetections(event Event) error {
 	if s.detector == nil {
 		return nil
 	}
+	createdAt := time.Now().UTC()
 	for _, match := range s.detector.Evaluate(event) {
 		investigationID := stableID("inv", event.TenantID, event.HostID, match.RuleID, event.ID)
 		alertID := stableID("alert", event.TenantID, event.HostID, match.RuleID, event.ID)
 		investigation := Investigation{
 			ID: investigationID, TenantID: event.TenantID, HostID: event.HostID,
-			Severity: match.Severity, Status: "open", EvidenceEventIDs: []string{event.ID},
+			Severity: match.Severity, Status: "open", CreatedAt: createdAt, EvidenceEventIDs: []string{event.ID},
 		}
 		if err := s.repo.SaveInvestigation(investigation); err != nil && err.Error() != "investigation already exists" {
 			return err
 		}
 		if err := s.repo.SaveAlert(Alert{
 			ID: alertID, TenantID: event.TenantID, HostID: event.HostID,
-			RuleID: match.RuleID, Severity: match.Severity,
+			RuleID: match.RuleID, RuleName: match.RuleName, Severity: match.Severity, CreatedAt: createdAt,
 			MatchedConditions: match.MatchedConditions, EvidenceEventIDs: []string{event.ID},
 			InvestigationID: investigationID,
 		}); err != nil {
@@ -345,52 +385,12 @@ func (s *Server) persistDetections(event Event) error {
 	}
 	return nil
 }
-func validateEvent(e eventRequest) error {
-	if e.EventType != "process_start" {
-		return errors.New("event_type must be process_start")
-	}
-	if e.Timestamp.IsZero() {
-		return errors.New("timestamp is required")
-	}
-	if strings.TrimSpace(e.Source) == "" {
-		return errors.New("source is required")
-	}
-	if e.SchemaVersion != "1.0.0" {
-		return errors.New("schema_version must be 1.0.0")
-	}
-	if err := validateProcessIdentity("process", e.Process); err != nil {
-		return err
-	}
-	if e.Parent != nil {
-		if err := validateProcessIdentity("parent", *e.Parent); err != nil {
-			return err
-		}
-	}
-	if e.User != nil && strings.TrimSpace(e.User.Name) == "" {
-		return errors.New("user.name is required when user is present")
-	}
-	var raw map[string]any
-	if len(e.Raw) == 0 || json.Unmarshal(e.Raw, &raw) != nil || raw == nil {
-		return errors.New("raw must be a JSON object")
-	}
-	return nil
-}
-func validateProcessIdentity(field string, process Process) error {
-	if strings.TrimSpace(process.Name) == "" || process.PID <= 0 || process.StartTimeUnixMS <= 0 {
-		return errors.New(field + ".name, a positive " + field + ".pid, and a positive " + field + ".start_time_unix_ms are required")
-	}
-	want := fmt.Sprintf("proc_%d_%d", process.PID, process.StartTimeUnixMS)
-	if process.EntityID != want {
-		return fmt.Errorf("%s.entity_id must equal %q", field, want)
-	}
-	return nil
-}
 func (s *Server) authorizedBootstrap(r *http.Request) bool {
 	return strings.TrimSpace(s.bootstrapToken) != "" && constantEqual(bearer(r), s.bootstrapToken)
 }
-func (s *Server) authorizedAgent(r *http.Request, hostID string) bool {
+func (s *Server) authorizedAgent(r *http.Request, hostID string) (Host, bool) {
 	host, ok := s.repo.HostByToken(bearer(r))
-	return ok && host.ID == hostID
+	return host, ok && host.ID == hostID
 }
 func (s *Server) authorizedAnalyst(r *http.Request) (string, bool) {
 	if strings.TrimSpace(s.analystToken) == "" || strings.TrimSpace(s.analystTenant) == "" || !constantEqual(bearer(r), s.analystToken) {
@@ -416,17 +416,30 @@ func stableID(prefix string, parts ...string) string {
 	return prefix + "_" + hex.EncodeToString(sum[:16])
 }
 func decodeBody(w http.ResponseWriter, r *http.Request, target any) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
+	err := decodeStrict(http.MaxBytesReader(w, r.Body, 1<<20), target)
+	if errors.Is(err, errTrailingData) {
+		badRequest(w, err.Error())
+		return false
+	}
+	if err != nil {
 		badRequest(w, "invalid JSON request")
 		return false
 	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		badRequest(w, "request body must contain exactly one JSON object")
-		return false
-	}
 	return true
+}
+
+var errTrailingData = errors.New("request body must contain exactly one JSON object")
+
+func decodeStrict(body io.Reader, target any) error {
+	decoder := json.NewDecoder(body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return errTrailingData
+	}
+	return nil
 }
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -439,6 +452,9 @@ func badRequest(w http.ResponseWriter, message string) {
 func unauthorized(w http.ResponseWriter) {
 	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 }
+func notFound(w http.ResponseWriter) {
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+}
 func conflict(w http.ResponseWriter, message string) {
 	writeJSON(w, http.StatusConflict, map[string]string{"error": message})
 }
@@ -450,31 +466,31 @@ func methodNotAllowed(w http.ResponseWriter) {
 }
 
 type Alert struct {
-	ID                string   `json:"id"`
-	TenantID          string   `json:"tenant_id"`
-	HostID            string   `json:"host_id"`
-	RuleID            string   `json:"rule_id"`
-	Severity          string   `json:"severity"`
-	MatchedConditions []string `json:"matched_conditions"`
-	EvidenceEventIDs  []string `json:"evidence_event_ids"`
-	InvestigationID   string   `json:"investigation_id,omitempty"`
+	ID                string    `json:"id"`
+	TenantID          string    `json:"tenant_id"`
+	HostID            string    `json:"host_id"`
+	RuleID            string    `json:"rule_id"`
+	RuleName          string    `json:"rule_name"`
+	Severity          string    `json:"severity"`
+	CreatedAt         time.Time `json:"created_at"`
+	MatchedConditions []string  `json:"matched_conditions"`
+	EvidenceEventIDs  []string  `json:"evidence_event_ids"`
+	InvestigationID   string    `json:"investigation_id,omitempty"`
 }
 type Investigation struct {
-	ID               string   `json:"id"`
-	TenantID         string   `json:"tenant_id"`
-	HostID           string   `json:"host_id"`
-	Severity         string   `json:"severity"`
-	Status           string   `json:"status"`
-	EvidenceEventIDs []string `json:"evidence_event_ids"`
-}
-type ProcessNode struct {
-	Process  Process        `json:"process"`
-	Children []*ProcessNode `json:"children"`
+	ID               string    `json:"id"`
+	TenantID         string    `json:"tenant_id"`
+	HostID           string    `json:"host_id"`
+	Severity         string    `json:"severity"`
+	Status           string    `json:"status"`
+	CreatedAt        time.Time `json:"created_at"`
+	EvidenceEventIDs []string  `json:"evidence_event_ids"`
 }
 type investigationView struct {
 	Investigation
-	Timeline    []Event        `json:"timeline"`
-	ProcessTree []*ProcessNode `json:"process_tree"`
+	Timeline    []TimelineEvent    `json:"timeline"`
+	ProcessTree []*ProcessNode     `json:"process_tree"`
+	Context     InvestigationScope `json:"context"`
 }
 
 func (r *MemoryRepository) SaveInvestigation(investigation Investigation) error {
@@ -487,6 +503,7 @@ func (r *MemoryRepository) SaveInvestigation(investigation Investigation) error 
 	if _, exists := r.investigations[investigation.ID]; exists {
 		return errors.New("investigation already exists")
 	}
+	investigation.EvidenceEventIDs = append([]string{}, investigation.EvidenceEventIDs...)
 	r.investigations[investigation.ID] = investigation
 	return nil
 }
@@ -497,6 +514,11 @@ func (r *MemoryRepository) SaveAlert(alert Alert) error {
 	if !ok || host.TenantID != alert.TenantID {
 		return errors.New("alert host is not in tenant")
 	}
+	if _, exists := r.alerts[alert.ID]; exists {
+		return nil
+	}
+	alert.MatchedConditions = append([]string{}, alert.MatchedConditions...)
+	alert.EvidenceEventIDs = append([]string{}, alert.EvidenceEventIDs...)
 	r.alerts[alert.ID] = alert
 	return nil
 }
@@ -566,61 +588,14 @@ func (s *Server) investigation(w http.ResponseWriter, r *http.Request) {
 	}
 	id := strings.TrimPrefix(r.URL.Path, "/api/v1/investigations/")
 	if id == "" || strings.Contains(id, "/") {
-		http.NotFound(w, r)
+		notFound(w)
 		return
 	}
 	item, found := s.repo.Investigation(tenantID, id)
 	if !found {
-		http.NotFound(w, r)
+		notFound(w)
 		return
 	}
-	events := s.repo.Events(tenantID, item.HostID)
-	evidence := map[string]bool{}
-	for _, id := range item.EvidenceEventIDs {
-		evidence[id] = true
-	}
-	timeline := make([]Event, 0, len(evidence))
-	for _, event := range events {
-		if evidence[event.ID] {
-			timeline = append(timeline, event)
-		}
-	}
-	writeJSON(w, http.StatusOK, investigationView{Investigation: item, Timeline: timeline, ProcessTree: buildProcessTree(timeline)})
-}
-func buildProcessTree(events []Event) []*ProcessNode {
-	nodes := map[string]*ProcessNode{}
-	childIDs := map[string]bool{}
-	for _, event := range events {
-		if event.Process.EntityID == "" {
-			continue
-		}
-		if _, ok := nodes[event.Process.EntityID]; !ok {
-			nodes[event.Process.EntityID] = &ProcessNode{Process: event.Process}
-		}
-		if event.Parent != nil && event.Parent.EntityID != "" {
-			parent, ok := nodes[event.Parent.EntityID]
-			if !ok {
-				parent = &ProcessNode{Process: *event.Parent}
-				nodes[event.Parent.EntityID] = parent
-			}
-			already := false
-			for _, child := range parent.Children {
-				if child.Process.EntityID == event.Process.EntityID {
-					already = true
-				}
-			}
-			if !already {
-				parent.Children = append(parent.Children, nodes[event.Process.EntityID])
-			}
-			childIDs[event.Process.EntityID] = true
-		}
-	}
-	roots := []*ProcessNode{}
-	for id, node := range nodes {
-		if !childIDs[id] {
-			roots = append(roots, node)
-		}
-	}
-	sort.Slice(roots, func(i, j int) bool { return roots[i].Process.EntityID < roots[j].Process.EntityID })
-	return roots
+	timeline, processTree, scope := buildInvestigationContext(s.repo.Events(tenantID, item.HostID), item.EvidenceEventIDs)
+	writeJSON(w, http.StatusOK, investigationView{Investigation: item, Timeline: timeline, ProcessTree: processTree, Context: scope})
 }

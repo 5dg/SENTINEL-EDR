@@ -3,17 +3,26 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StartTimeSource {
+    OperatingSystem,
+    FirstObserved,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ProcessObservation {
     pub pid: u32,
     pub parent_pid: Option<u32>,
     pub parent_started_at_unix_ms: Option<i64>,
+    pub parent_start_time_source: Option<StartTimeSource>,
     pub name: String,
     pub executable_path: Option<String>,
-    pub command_line: Vec<String>,
+    pub command_line: Option<String>,
     pub parent_name: Option<String>,
     pub username: Option<String>,
     pub started_at_unix_ms: i64,
+    pub start_time_source: StartTimeSource,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -70,7 +79,13 @@ impl ProcessStartEvent {
             bail!("host_id must not be empty");
         }
         if observation.name.trim().is_empty() {
-            bail!("process name must not be empty");
+            bail!("process {} has no name", observation.pid);
+        }
+        if observation.pid == 0 || observation.started_at_unix_ms <= 0 {
+            bail!(
+                "process {} has no usable pid and start time",
+                observation.pid
+            );
         }
 
         let raw = serde_json::to_value(&observation)?;
@@ -80,15 +95,20 @@ impl ProcessStartEvent {
         let parent = observation
             .parent_pid
             .zip(observation.parent_started_at_unix_ms)
+            .filter(|(pid, started_at)| *pid > 0 && *started_at > 0)
             .map(|(pid, started_at)| ParentProcess {
                 entity_id: process_entity_id(pid, started_at),
                 pid,
                 start_time_unix_ms: started_at,
                 name: observation
                     .parent_name
+                    .filter(|name| !name.trim().is_empty())
                     .unwrap_or_else(|| "unknown".to_string()),
             });
-        let user = observation.username.map(|name| EventUser { name });
+        let user = observation
+            .username
+            .filter(|name| !name.trim().is_empty())
+            .map(|name| EventUser { name });
 
         Ok(Self {
             schema_version: "1.0.0".to_string(),
@@ -104,7 +124,7 @@ impl ProcessStartEvent {
                 start_time_unix_ms: observation.started_at_unix_ms,
                 name: observation.name,
                 path: observation.executable_path,
-                command_line: observation.command_line.join(" "),
+                command_line: observation.command_line.unwrap_or_default(),
             },
             parent,
             user,

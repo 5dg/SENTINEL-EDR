@@ -4,14 +4,24 @@ severity: high
 match:
   event_type: process_start
   process:
-    name: powershell.exe
+    name:
+      - powershell.exe
+      - pwsh.exe
   parent:
     name:
       - WINWORD.EXE
       - EXCEL.EXE
       - OUTLOOK.EXE
+      - POWERPNT.EXE
+      - ONENOTE.EXE
+      - MSACCESS.EXE
+      - MSPUB.EXE
+      - VISIO.EXE
+      - WINPROJ.EXE
 conditions:
-  - process.command_line|contains:
-      - "-enc"
-      - "-encodedcommand"
-      - "downloadstring"
+  - any:
+      - process.command_line|contains_word:
+          - "-enc"
+          - "-encodedcommand"
+      - process.command_line|contains: "downloadstring"
+      - process.command_line|powershell_parameter: EncodedCommand

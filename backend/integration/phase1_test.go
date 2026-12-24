@@ -45,7 +45,7 @@ func TestOfficePowerShellTelemetryBecomesAlertAndInvestigation(t *testing.T) {
 	alertsResponse := call(t, server, http.MethodGet, "/api/v1/alerts", "analyst-secret", "tenant-spoof", nil, http.StatusOK)
 	var alerts []api.Alert
 	decode(t, alertsResponse, &alerts)
-	if len(alerts) != 1 || alerts[0].RuleID != "SENT-EXEC-001" || alerts[0].InvestigationID == "" {
+	if len(alerts) != 1 || alerts[0].RuleID != "SENT-EXEC-001" || alerts[0].RuleName != "Office Spawns Suspicious PowerShell" || alerts[0].InvestigationID == "" {
 		t.Fatalf("alerts = %#v", alerts)
 	}
 

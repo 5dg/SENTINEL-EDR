@@ -2,7 +2,7 @@ FROM golang:1.26-alpine AS build
 WORKDIR /src
 
 COPY go.work ./
-COPY backend/go.mod backend/go.mod
+COPY backend/go.mod backend/go.sum backend/
 COPY detection/go.mod detection/go.sum detection/
 RUN cd detection && go mod download
 

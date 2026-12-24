@@ -18,6 +18,8 @@ Rather than attempting to reproduce a commercial product, Sentinel focuses on th
 
 > **Status:** Active development  
 > Sentinel is experimental and is not intended to replace production-grade endpoint security software.
+>
+> This document describes the target design. The [README](../README.md) lists what is implemented today.
 
 ---
 
